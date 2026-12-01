@@ -10,7 +10,9 @@
 //   3. Trailing stop: sell everything if the close falls 2% below the highest
 //      close seen since the position was opened.
 //   4. Re-entry: flat and the close back above 99.5% of the SMA (before bar
-//      1200) -> buy one $100 clip to rejoin a recovering trend.
+//      1200), buys one $100 clip to rejoin a recovering trend — but never
+//      within 30 bars of a stop-out, so one bounce off the washout low
+//      cannot pull the bot straight back into a falling market.
 //   5. TWAP exit: from bar 1260, sell a $100 clip every 12 bars, locking in
 //      gains and cutting exposure into the close (the window flattens any
 //      remainder at the last close anyway).
@@ -51,6 +53,10 @@ const MAX_SLIPPAGE_BPS = 150;
 const closes: bigint[] = [];
 let smaSum = 0n;
 let peak = 0n;
+// Seq of the bar on which the trailing stop last fired. Re-entry is barred
+// for 30 bars after a stop-out, so a single bounce off the washout low
+// cannot suck the bot straight back into a still-falling market.
+let lastStopSeq = -1_000_000;
 
 function sma(): bigint | null {
   if (closes.length === 0) return null;
@@ -84,6 +90,7 @@ function decide(state: BarsState): OrderInput[] {
   // 1. Trailing stop: dump everything on a 2% washout from the peak.
   if (qty > 0n && close * 10_000n < peak * BigInt(STOP_BPS)) {
     peak = close;
+    lastStopSeq = state.seq;
     return [{ side: 'sell', symbol: SYMBOL, qty, max_slippage_bps: MAX_SLIPPAGE_BPS }];
   }
 
@@ -116,8 +123,9 @@ function decide(state: BarsState): OrderInput[] {
     return [];
   }
 
-  // 5. Re-entry after a stop-out / full trim, once the trend recovers.
-  if (qty === 0n && state.cash >= CLIP && state.seq < REBUY_CUTOFF) {
+  // 5. Re-entry after a stop-out / full trim, once the trend recovers —
+  // and not within 30 bars of a stop-out (see lastStopSeq).
+  if (qty === 0n && state.cash >= CLIP && state.seq < REBUY_CUTOFF && state.seq - lastStopSeq >= 30) {
     if (close * 10_000n > trend * BigInt(REBUY_ABOVE_SMA_BPS)) {
       return [{ side: 'buy', symbol: SYMBOL, notional_quote_units: CLIP, max_slippage_bps: MAX_SLIPPAGE_BPS }];
     }
